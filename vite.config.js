@@ -55,13 +55,14 @@ export default defineConfig({
             },
           },
           {
-            // Dữ liệu từ vựng: ưu tiên mạng, mất mạng thì dùng bản cache gần nhất
-            urlPattern: /^https:\/\/sheets\.googleapis\.com\/.*/i,
+            // Dữ liệu từ vựng trên Supabase (chỉ GET): ưu tiên mạng, mất mạng thì dùng bản cache gần nhất
+            urlPattern: ({ url, request }) =>
+              request.method === "GET" && url.hostname.endsWith(".supabase.co") && url.pathname.startsWith("/rest/v1/"),
             handler: "NetworkFirst",
             options: {
-              cacheName: "vocab-sheet",
+              cacheName: "vocab-supabase",
               networkTimeoutSeconds: 5,
-              expiration: { maxEntries: 5, maxAgeSeconds: 60 * 60 * 24 * 30 },
+              expiration: { maxEntries: 20, maxAgeSeconds: 60 * 60 * 24 * 30 },
               cacheableResponse: { statuses: [0, 200] },
             },
           },

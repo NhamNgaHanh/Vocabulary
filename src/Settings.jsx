@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { Plus, Shuffle, Download, Upload, Trash2, RefreshCw, Smartphone, Share, SquarePlus, CircleCheck, WifiOff, Keyboard, Target, Cat } from "lucide-react";
+import { Plus, Shuffle, Download, Upload, Trash2, RefreshCw, FileSpreadsheet, Smartphone, Share, SquarePlus, CircleCheck, WifiOff, Keyboard, Target, Cat } from "lucide-react";
 import { Button, RangeField, Section, Toggle } from "./components/ui";
 import { cx } from "./lib/cx";
 import { isIOS } from "./hooks/usePwa";
@@ -27,6 +27,7 @@ export default function Settings({
   onExport,
   onImport,
   onReset,
+  onImportWords,
 }) {
   const importRef = useRef(null);
   const ios = isIOS();
@@ -121,7 +122,7 @@ export default function Settings({
       <Section title="Dữ liệu & đồng bộ" icon={<RefreshCw size={14} />}>
         <Row>
           <Button variant="ghost" className="w-full" onClick={onSync} disabled={busy}>
-            <RefreshCw size={16} className={busy ? "animate-spin" : ""} /> Đồng bộ với Google Sheets {pending ? `(${pending} đang chờ)` : ""}
+            <RefreshCw size={16} className={busy ? "animate-spin" : ""} /> Đồng bộ với Supabase {pending ? `(${pending} đang chờ)` : ""}
           </Button>
           <div className="grid grid-cols-2 gap-2">
             <Button variant="ghost" onClick={onExport}>
@@ -142,6 +143,9 @@ export default function Settings({
               }}
             />
           </div>
+          <Button variant="ghost" className="w-full" onClick={onImportWords} disabled={busy}>
+            <FileSpreadsheet size={16} /> Nhập từ vựng (Excel / CSV)
+          </Button>
           <Button variant="danger" className="w-full" onClick={onReset} disabled={busy}>
             <Trash2 size={16} /> Reset toàn bộ tiến độ
           </Button>
@@ -155,7 +159,6 @@ export default function Settings({
             ["Space", "Lật thẻ"],
             ["P / Esc", "Phát tự động / dừng"],
             ["1 – 4", "Chọn đáp án (Ôn tập)"],
-            ["H G E", "Chấm Khó / Tốt / Dễ"],
             ["Enter", "Câu tiếp theo"],
           ].map(([k, v]) => (
             <div key={k} className="contents">

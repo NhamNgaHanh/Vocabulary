@@ -81,10 +81,14 @@ function guessPos(word) {
   return null; // không đoán được
 }
 
+const TYPE_POS = { noun: "noun", verb: "verb", adjective: "adj", adverb: "adv" };
+/** Loại từ lấy từ cột Type (noun / verb / adjective / adverb), hoặc null nếu trống. */
+const posOf = (w) => (w?.Type ? (TYPE_POS[w.Type.toLowerCase()] ?? null) : null);
+
 /** Từ nhiễu này có chia được theo dạng `form` một cách tự nhiên không? */
 function compatible(form, pos, answerPos) {
-  if (form === "ing" || form === "ed") return pos !== "noun" && pos !== "adj";
-  if (form === "s") return pos !== "adj";
+  if (form === "ing" || form === "ed") return pos !== "noun" && pos !== "adj" && pos !== "adv";
+  if (form === "s") return pos !== "adj" && pos !== "adv";
   if (form === "ly") return pos === "adj";
   return !answerPos || !pos || pos === answerPos;
 }
@@ -97,12 +101,13 @@ export function clozeOptions(answer, baseWord, pool, count = 4) {
   const [aHead] = answer.split(/\s+/);
   const [bHead] = baseWord.split(/\s+/);
   const form = formOf(aHead, bHead);
-  const answerPos = guessPos(baseWord);
+  // Ưu tiên loại từ có sẵn ở cột Type của Sheet; không có thì đoán theo hậu tố.
+  const answerPos = posOf(pool.find((w) => w.Word === baseWord)) ?? guessPos(baseWord);
   const nWords = baseWord.trim().split(/\s+/).length;
   const seen = new Set([answer.toLowerCase(), baseWord.toLowerCase()]);
 
   const scored = shuffle(pool.filter((w) => w.Word && w.Word.toLowerCase() !== baseWord.toLowerCase())).map((w) => {
-    const pos = guessPos(w.Word);
+    const pos = posOf(w) ?? guessPos(w.Word);
     let score = 0;
     if (compatible(form, pos, answerPos)) score += 2;
     if (w.Word.trim().split(/\s+/).length === nWords) score += 1;

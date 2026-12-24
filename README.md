@@ -1,6 +1,6 @@
 # VocaLearn — Học từ vựng
 
-App React + Vite học từ vựng tiếng Anh từ Google Sheets: flashcard lật thẻ, phát âm (Web Speech API), phát tự động, **ôn tập lặp lại ngắt quãng bằng FSRS** (`ts-fsrs`), thống kê và một chú mèo cảnh 🐱.
+App React + Vite học từ vựng tiếng Anh, dữ liệu lưu trên **Supabase** (Postgres): flashcard lật thẻ, phát âm (Web Speech API), phát tự động, **ôn tập lặp lại ngắt quãng bằng FSRS** (`ts-fsrs`), thống kê và một chú mèo cảnh 🐱.
 
 ## Giao diện & PWA
 
@@ -12,20 +12,21 @@ App React + Vite học từ vựng tiếng Anh từ Google Sheets: flashcard l�
 
 ## Cách học với FSRS
 
-- **Học Từ → Mới hôm nay**: xem trước các từ mới của hôm nay (số lượng = *Từ mới/ngày*, mặc định lấy ô E1).
+- **Học Từ → Mới hôm nay**: xem trước các từ mới của hôm nay (số lượng = *Từ mới/ngày*, mặc định lấy `app_settings.words_per_day`).
 - **Ôn Tập**: trắc nghiệm các từ *đến hạn* + từ mới. Kết quả được chấm thành mức FSRS:
   - sai → **Quên** (hỏi lại sau vài câu, rồi học lại),
-  - đúng → **Tốt**, hoặc **Khó** nếu nghĩ quá 10 giây; có thể bấm chọn lại **Khó / Tốt / Dễ** (kèm lịch hẹn dự kiến).
+  - đúng → **Tốt**, hoặc **Khó** nếu nghĩ quá 10 giây. Từ trả lời đúng coi như đã thuộc: không hỏi lại trong ngày học đó (hẹn sớm nhất sang ngày hôm sau).
+  - Trả lời xong app chỉ báo Đúng / Sai rồi tự sang câu: 0,8 giây nếu đúng, 1,5 giây nếu sai.
 - FSRS tự tính ngày ôn tiếp theo cho từng từ để giữ **mức nhớ mục tiêu** (mặc định 90%).
 - Ngày học bắt đầu lúc **4:00 sáng**, nên học khuya vẫn tính vào hôm trước.
 - Từ có `Status = 1` từ trước khi có FSRS được coi là "đã biết" và được rải lịch ôn trong 7 ngày đầu.
-- Tiến độ lưu trên trình duyệt; *Cài đặt → Xuất/Nhập tiến độ* để sao lưu hoặc chuyển máy, hoặc bật đồng bộ cột L (xem APPS_SCRIPT.md).
+- Tiến độ lưu trên trình duyệt **và** đồng bộ lên Supabase (cột `status`, `srs`) → mở app ở máy khác vẫn tiếp tục đúng lịch ôn. Mất mạng thì kết quả nằm trong hàng đợi, có mạng lại tự gửi.
 
 ## Cài đặt
 
 ```bash
 npm install
-cp .env.example .env.local   # điền Sheet ID, API key, URL Apps Script
+cp .env.example .env   # điền VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY
 npm run dev
 ```
 
@@ -42,20 +43,23 @@ npm run dev
 
 **Cách 1 — Tự động bằng GitHub Actions (khuyên dùng)**: file `.github/workflows/deploy.yml` build & deploy mỗi lần push lên `master`.
 1. GitHub → repo → **Settings → Pages → Source: GitHub Actions**.
-2. **Settings → Secrets and variables → Actions → New repository secret**, thêm: `VITE_SHEET_ID`, `VITE_SHEETS_API_KEY`, `VITE_SCRIPT_URL`, `VITE_SCRIPT_TOKEN` (giá trị lấy từ `.env`). Tab *Variables* (tuỳ chọn): `VITE_SHEET_NAME`, `VITE_SRS_SHEET_SYNC`.
+2. **Settings → Secrets and variables → Actions → New repository secret**, thêm: `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` (giá trị lấy từ `.env`). Có thể xoá các secret cũ `VITE_SHEET_*`, `VITE_SCRIPT_*`.
 3. `git push` → xem tiến trình ở tab **Actions** (~1–2 phút).
 
 **Cách 2 — Từ máy bằng `gh-pages`**: `npm run deploy` (lint + build bằng `.env` trên máy rồi đẩy `dist/` lên nhánh `gh-pages`). Khi dùng cách này, chọn **Settings → Pages → Source: Deploy from a branch → `gh-pages` / root**. Chỉ dùng một trong hai cách.
 
-> Biến `VITE_*` vẫn nằm trong file JS công khai sau khi build — nhớ giới hạn API key theo referrer `https://nhamngahanh.github.io/*` (xem APPS_SCRIPT.md).
+> Biến `VITE_*` nằm trong file JS công khai sau khi build. Vì vậy chỉ dùng **anon key**; quyền của key này đã bị giới hạn bằng RLS (chỉ đọc và cập nhật tiến độ — xem SUPABASE.md).
 
-## Cấu trúc Google Sheet (`Sheet1`)
+## Dữ liệu trên Supabase
 
-| Cột | A | B | C | E1 | F | G | H | I | K | L (tuỳ chọn) |
-|---|---|---|---|---|---|---|---|---|---|---|
-| Nội dung | Word | Meaning | Status (`1` = đang ôn dài hạn) | Từ mới/ngày mặc định | IPA | Ví dụ | Đồng nghĩa | Trái nghĩa | Định nghĩa (ngăn bằng `\|`) | JSON trạng thái FSRS |
+Xem **SUPABASE.md**: tạo bảng (`supabase/001_vocabulary_schema.sql`), nạp dữ liệu (`supabase/002_vocabulary_seed.sql`), phân quyền.
 
-Từ mới được giới thiệu theo **thứ tự dòng** trong Sheet. Ô D1 (ngày bắt đầu) không còn được dùng.
+| Bảng | Nội dung |
+|---|---|
+| `vocabulary` | word, meaning, status, ipa, word_type, example, synonyms, antonyms, definitions[], srs, position (thứ tự học) |
+| `app_settings` | start_date, words_per_day |
+
+Nhập cả bộ từ từ file Excel/CSV: *Cài đặt → Nhập từ vựng* (cần chạy `supabase/003_import_words.sql` và đặt mã — xem SUPABASE.md). Sửa lẻ từng từ: **Supabase Dashboard → Table Editor → vocabulary** (đặt `position` để xếp thứ tự học), rồi bấm đồng bộ trong app.
 
 ## Cấu trúc mã
 
@@ -72,7 +76,12 @@ src/
   hooks/useVocabData.js   tải + cache (stale-while-revalidate)
   hooks/useSrs.js    kết nối kho FSRS với React + ghi kết quả ôn
   lib/srs.js         FSRS: lưu thẻ, hàng đợi hôm nay, thống kê, sao lưu
-  lib/               config, vocab (parse Sheet), tts, sound, syncQueue, random
+  lib/supabase.js    client REST tối giản (PostgREST) — đọc theo trang 1000 dòng, PATCH, RPC
+  lib/vocab.js       tải bảng vocabulary + app_settings, chuyển về dạng dữ liệu của app
+  lib/syncQueue.js   hàng đợi offline gửi status/srs lên Supabase
+  lib/importWords.js đọc file .xlsx/.csv → gọi hàm import_vocabulary
+  ImportWords.jsx    hộp thoại nhập từ vựng
+  lib/               config, cloze, tts, sound, random, prefs
 ```
 
 ## Phím tắt
@@ -82,4 +91,4 @@ src/
 
 ## Bảo mật
 
-Biến `VITE_*` vẫn nằm trong bundle khi build. Hãy **giới hạn API key theo HTTP referrer** trong Google Cloud Console và **bật token cho Apps Script** — xem [APPS_SCRIPT.md](APPS_SCRIPT.md).
+Biến `VITE_*` nằm trong bundle khi build, nên ai cũng xem được anon key. Điều đó an toàn vì RLS chỉ cho anon key **đọc** và **sửa cột `status`, `srs`** (không thêm/xoá/sửa từ được). Tuyệt đối không dùng `service_role` key trong app hay GitHub Secrets — xem [SUPABASE.md](SUPABASE.md).

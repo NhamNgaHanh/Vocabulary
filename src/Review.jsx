@@ -1,19 +1,19 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Volume2, RotateCw, Plus, Target, ArrowRight, Trophy, Dumbbell, BookOpen, PartyPopper, Eye } from "lucide-react";
+import { Volume2, RotateCw, Plus, Target, Trophy, Dumbbell, BookOpen, PartyPopper, Eye } from "lucide-react";
 import { Button, Chip, ProgressBar, Segmented } from "./components/ui";
 import { cx } from "./lib/cx";
 import { shuffle } from "./lib/random";
 import { speak, cancelSpeech } from "./lib/tts";
 import { playSound, preloadSounds } from "./lib/sound";
-import { Rating, previewIntervals, formatInterval, getCard } from "./lib/srs";
+import { Rating, getCard } from "./lib/srs";
 import { recordReview } from "./hooks/useSrs";
 import { pickContext, clozeOptions } from "./lib/cloze";
 import { getPrefs, setPref } from "./lib/prefs";
 
-const AUTO_NEXT_MS = 2600;
-// "Điền vào câu" chờ lâu hơn một chút vì app đọc lại cả câu sau khi trả lời.
-const AUTO_NEXT_CONTEXT_MS = 3500;
+// Trả lời xong chỉ báo Đúng / Sai rồi sang câu tiếp ngay.
+const AUTO_NEXT_CORRECT_MS = 800;
+const AUTO_NEXT_WRONG_MS = 1500; // sai: dừng lâu hơn chút để kịp thấy đáp án đúng
 const OPTION_COUNT = 4;
 const SLOW_MS = 10_000; // đúng nhưng nghĩ quá 10 giây → "Khó"
 const MAX_REPEATS = 3;
@@ -22,12 +22,6 @@ const MAX_REPEATS = 3;
 const MODES = [
   { value: "meaning", label: "🔤 Nghĩa của từ" },
   { value: "context", label: "✍️ Điền vào câu" },
-];
-
-const GRADES = [
-  { r: Rating.Hard, label: "Khó", key: "H", cls: "text-warn" },
-  { r: Rating.Good, label: "Tốt", key: "G", cls: "text-good" },
-  { r: Rating.Easy, label: "Dễ", key: "E", cls: "text-info" },
 ];
 
 const randDir = () => (Math.random() < 0.5 ? "en2vi" : "vi2en");
@@ -92,7 +86,6 @@ function startSession(items, pool, mode, practice) {
     question: queue.length ? buildQuestion(queue[0], pool, mode) : null,
     picked: null,
     grade: null,
-    preview: null,
     showMeaning: false, // đã bấm "Xem nghĩa" (câu điền từ) → tối đa chấm "Khó"
     counts: { [Rating.Again]: 0, [Rating.Hard]: 0, [Rating.Good]: 0, [Rating.Easy]: 0 },
     relearn: 0,
@@ -104,10 +97,11 @@ const sentenceOf = (q) => (q.dir === "cloze" ? `${q.ctx.before}${q.ctx.answer}${
 
 /**
  * Ôn tập theo FSRS, 2 loại kiểm tra:
- * - Nghĩa của từ: EN → VI / VI → EN (tự sang câu sau 2,6 giây).
- * - Điền vào câu: chọn từ đúng cho chỗ trống trong câu ví dụ/định nghĩa (tự sang câu sau 3,5 giây).
- * Bấm Tiếp / Enter hoặc chọn Khó/Tốt/Dễ để sang câu ngay.
- * Phím tắt: 1–4 chọn đáp án · Enter/→ câu tiếp · H/G/E = Khó/Tốt/Dễ sau khi trả lời đúng.
+ * - Nghĩa của từ: EN → VI / VI → EN.
+ * - Điền vào câu: chọn từ đúng cho chỗ trống trong câu ví dụ/định nghĩa.
+ * Trả lời xong chỉ báo Đúng / Sai rồi tự sang câu (0,8 giây nếu đúng, 1,5 giây nếu sai).
+ * Đúng → coi như đã thuộc, không hỏi lại trong ngày học. Sai → hỏi lại sau vài câu.
+ * Phím tắt: 1–4 chọn đáp án · Enter/→ câu tiếp.
  */
 export default function Review({ due = [], fresh = [], practicePool = [], allWords = [], dueTomorrow = 0, onAddNew }) {
   const pool = allWords.length >= OPTION_COUNT ? allWords : [...due, ...fresh];
@@ -167,7 +161,7 @@ export default function Review({ due = [], fresh = [], practicePool = [], allWor
       }
       const counts = finalGrade ? { ...cur.counts, [finalGrade]: cur.counts[finalGrade] + 1 } : cur.counts;
       const nextIdx = cur.qIndex + 1;
-      const base = { ...cur, queue, counts, relearn, picked: null, grade: null, preview: null, showMeaning: false };
+      const base = { ...cur, queue, counts, relearn, picked: null, grade: null, showMeaning: false };
       if (nextIdx >= queue.length) return { ...base, finished: true };
       return { ...base, qIndex: nextIdx, question: buildQuestion(queue[nextIdx], pool, cur.mode) };
     });
@@ -186,10 +180,9 @@ export default function Review({ due = [], fresh = [], practicePool = [], allWor
     if (full) speak(full, "en-US");
     else if (!correct) speak(question.word.Word, "en-US");
     pendingRef.current = { word: question.word, grade, practice: session.practice };
-    const preview = session.practice ? null : previewIntervals(question.word);
-    setSession((cur) => ({ ...cur, picked: i, grade, preview }));
+    setSession((cur) => ({ ...cur, picked: i, grade }));
     clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => goNext(), isContext ? AUTO_NEXT_CONTEXT_MS : AUTO_NEXT_MS);
+    timerRef.current = setTimeout(() => goNext(), correct ? AUTO_NEXT_CORRECT_MS : AUTO_NEXT_WRONG_MS);
   };
 
   const restart = (items, practice, nextMode = mode) => {
@@ -211,12 +204,9 @@ export default function Review({ due = [], fresh = [], practicePool = [], allWor
     const n = parseInt(e.key, 10);
     if (!locked && n >= 1 && n <= question.options.length) return choose(n - 1);
     if (!locked) return;
-    const k = e.key.toLowerCase();
     if (e.key === "Enter" || e.key === "ArrowRight") {
       e.preventDefault();
       goNext();
-    } else if (isCorrect && !session.practice && ["h", "g", "e"].includes(k)) {
-      goNext({ h: Rating.Hard, g: Rating.Good, e: Rating.Easy }[k]);
     }
   });
   useEffect(() => {
@@ -297,7 +287,6 @@ export default function Review({ due = [], fresh = [], practicePool = [], allWor
     );
   }
 
-  const preview = session.preview;
   const answeredCount = Object.values(session.counts).reduce((a, b) => a + b, 0);
   const correctCount = answeredCount - session.counts[Rating.Again];
   const tag = { en2vi: "EN → VI", vi2en: "VI → EN", cloze: "Điền vào câu", definition: "Định nghĩa" }[question.dir];
@@ -427,46 +416,16 @@ export default function Review({ due = [], fresh = [], practicePool = [], allWor
                 isCorrect ? "border-good/25 bg-good-soft text-good" : "border-bad/25 bg-bad-soft text-bad",
               )}
             >
-              {isCorrect && preview ? (
-                <>
-                  <span className="mr-auto">🎉 Đúng! Ôn lại sau:</span>
-                  <div className="flex gap-1.5">
-                    {GRADES.map((g) => (
-                      <button
-                        key={g.r}
-                        type="button"
-                        onClick={() => goNext(g.r)}
-                        title={`${g.label} — phím ${g.key}`}
-                        className={cx(
-                          "tap flex min-w-[62px] flex-col items-center rounded-xl border-[1.5px] bg-surface px-2 py-1 leading-tight",
-                          g.cls,
-                          session.grade === g.r ? "border-current shadow-card" : "border-transparent",
-                        )}
-                      >
-                        <b className="text-[12px]">{g.label}</b>
-                        <small className="font-display text-[10.5px] text-muted">{formatInterval(preview[g.r])}</small>
-                      </button>
-                    ))}
-                  </div>
-                </>
-              ) : (
-                <>
-                  <span className="mr-auto min-w-0">
-                    {isCorrect ? "🎉 Xuất sắc! Bạn đúng rồi." : `💡 Đáp án: ${question.answer}`}
-                    {!isCorrect && isContext && question.dir !== "cloze" && <span className="font-normal opacity-80"> ({question.word.Meaning})</span>}
-                    {!isCorrect && preview && <span className="font-normal opacity-80"> · ôn lại sau {formatInterval(preview[Rating.Again])}</span>}
-                  </span>
-                  <Button size="sm" variant="ghost" onClick={() => goNext()}>
-                    Tiếp <ArrowRight size={15} />
-                  </Button>
-                </>
-              )}
+              <span className="mr-auto min-w-0">
+                {isCorrect ? (session.practice ? "✓ Đúng" : "✓ Đúng — đã thuộc, hôm nay không hỏi lại") : `✗ Sai · Đáp án: ${question.answer}`}
+                {!isCorrect && isContext && question.dir !== "cloze" && <span className="font-normal opacity-80"> ({question.word.Meaning})</span>}
+              </span>
               <motion.div
                 key={`bar-${session.qIndex}`}
                 className={cx("h-0.5 w-full origin-left rounded-full", isCorrect ? "bg-good/40" : "bg-bad/40")}
                 initial={{ scaleX: 1 }}
                 animate={{ scaleX: 0 }}
-                transition={{ duration: (isContext ? AUTO_NEXT_CONTEXT_MS : AUTO_NEXT_MS) / 1000, ease: "linear" }}
+                transition={{ duration: (isCorrect ? AUTO_NEXT_CORRECT_MS : AUTO_NEXT_WRONG_MS) / 1000, ease: "linear" }}
               />
             </motion.div>
           )}
@@ -475,7 +434,7 @@ export default function Review({ due = [], fresh = [], practicePool = [], allWor
 
       <p className="shrink-0 text-center text-xs font-semibold tracking-wide text-muted">
         ĐÚNG <span className="font-display text-good">{correctCount}</span> / {answeredCount} LẦN
-        <span className="hidden md:inline"> · phím 1–4 chọn · H/G/E chấm · Enter câu tiếp</span>
+        <span className="hidden md:inline"> · phím 1–4 chọn · Enter câu tiếp</span>
       </p>
     </div>
   );

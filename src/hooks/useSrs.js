@@ -1,7 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { srsStore, reviewWord, statusForCard, lastSentStatus, markStatusSent } from "../lib/srs";
-import { enqueue, enqueueStatus } from "../lib/syncQueue";
-import { SRS_SHEET_SYNC } from "../lib/config";
+import { srsStore, reviewWord, statusForCard, markStatusSent } from "../lib/srs";
+import { enqueueProgress } from "../lib/syncQueue";
 
 /** Re-render khi dữ liệu FSRS thay đổi (kể cả từ tab khác). Trả về số phiên bản. */
 export const useSrsVersion = () => useSyncExternalStore(srsStore.subscribe, srsStore.getSnapshot, () => 0);
@@ -22,17 +21,14 @@ export function useNow(intervalMs = 60_000) {
 }
 
 /**
- * Ghi một lần ôn vào FSRS và xếp hàng đồng bộ lên Google Sheet:
- * - cột C (Status) chỉ gửi khi đổi trạng thái (vào/ra giai đoạn ôn dài hạn);
- * - cột L (JSON FSRS) nếu bật VITE_SRS_SHEET_SYNC.
+ * Ghi một lần ôn vào FSRS và xếp hàng đồng bộ lên Supabase (bảng vocabulary):
+ * - status: 1 khi từ vào giai đoạn ôn dài hạn, 0 khi chưa/bị quên;
+ * - srs: toàn bộ trạng thái FSRS → máy khác mở app sẽ nhận lịch ôn mới nhất.
  */
 export function recordReview(word, rating) {
   const res = reviewWord(word, rating);
   const status = statusForCard(res.card);
-  if (status !== lastSentStatus(word)) {
-    enqueueStatus(word, Number(status));
-    markStatusSent(word, status);
-  }
-  if (SRS_SHEET_SYNC) enqueue("updateCard", word, { Card: JSON.stringify(res.stored) });
+  enqueueProgress(word, { status: Number(status), srs: res.stored });
+  markStatusSent(word, status);
   return res;
 }

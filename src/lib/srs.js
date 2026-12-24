@@ -1,7 +1,7 @@
 // ─────────────────────────────────────────────────────────────────────────
 // Lặp lại ngắt quãng bằng FSRS (thư viện ts-fsrs).
 // - Trạng thái thẻ lưu trên máy (localStorage); có thể đồng bộ lên cột L của
-//   Google Sheet nếu bật VITE_SRS_SHEET_SYNC (xem APPS_SCRIPT.md).
+//   Supabase (cột vocabulary.srs) để dùng chung giữa các thiết bị.
 // - "Một ngày học" bắt đầu lúc 4:00 sáng (giống Anki) để học khuya vẫn tính là hôm trước.
 // ─────────────────────────────────────────────────────────────────────────
 import { fsrs, generatorParameters, createEmptyCard, Rating, State } from "ts-fsrs";
@@ -19,7 +19,7 @@ export const RELEARN_WINDOW_MS = 30 * 60_000;
 export const MATURE_DAYS = 21;
 
 export const DEFAULT_SETTINGS = {
-  newPerDay: null, // null = lấy theo ô E1 của Sheet
+  newPerDay: null, // null = lấy theo app_settings.words_per_day trên Supabase
   reviewLimit: 200,
   retention: 90, // %
 };
@@ -134,17 +134,27 @@ function revive(stored) {
   };
 }
 
-let schedulerCache = { retention: null, f: null };
-function scheduler() {
+let schedulerCache = { retention: null, f: null, long: null };
+function schedulers() {
   const retention = Math.min(0.97, Math.max(0.7, (data.settings.retention ?? 90) / 100));
   if (schedulerCache.retention !== retention) {
     schedulerCache = {
       retention,
       f: fsrs(generatorParameters({ request_retention: retention, enable_fuzz: true, enable_short_term: true })),
+      // Không có bước học ngắn hạn: trả lời đúng → hẹn ít nhất sang ngày hôm sau.
+      long: fsrs(generatorParameters({ request_retention: retention, enable_fuzz: true, enable_short_term: false })),
     };
   }
-  return schedulerCache.f;
+  return schedulerCache;
 }
+const scheduler = () => schedulers().f;
+
+/**
+ * Bộ lập lịch cho từng mức đánh giá:
+ * - Quên (Again): có bước ngắn hạn → hỏi lại ngay trong phiên.
+ * - Đúng (Khó/Tốt/Dễ): coi như đã thuộc hôm nay → không xuất hiện lại trong ngày học này.
+ */
+const schedulerFor = (rating) => (rating === Rating.Again ? schedulers().f : schedulers().long);
 
 export const getStoredCard = (word) => data.cards[wordKey(word)] ?? null;
 export const getCard = (word) => revive(getStoredCard(word));
@@ -156,13 +166,20 @@ export function retrievability(word, now = new Date()) {
   return scheduler().get_retrievability(c, now, false);
 }
 
+/** Trả lời đúng thì không bao giờ hẹn lại trong cùng ngày học (ranh giới 4:00 sáng). */
+function dueForRating(card, rating, now) {
+  const due = new Date(card.due);
+  if (rating === Rating.Again) return due;
+  const end = endOfStudyDay(now);
+  return due < end ? end : due;
+}
+
 /** Xem trước lịch hẹn của từng mức đánh giá: { [Rating]: ms tới lần ôn sau }. */
 export function previewIntervals(word, now = new Date()) {
   const card = getCard(word) ?? createEmptyCard(now);
-  const rec = scheduler().repeat(card, now);
   const out = {};
   for (const r of [Rating.Again, Rating.Hard, Rating.Good, Rating.Easy]) {
-    out[r] = new Date(rec[r].card.due).getTime() - now.getTime();
+    out[r] = dueForRating(schedulerFor(r).next(card, now, r).card, r, now).getTime() - now.getTime();
   }
   return out;
 }
@@ -175,7 +192,8 @@ export function reviewWord(word, rating, now = new Date()) {
   const key = wordKey(word);
   const prevStored = data.cards[key];
   const prev = revive(prevStored) ?? createEmptyCard(now);
-  const { card } = scheduler().next(prev, now, rating);
+  const { card } = schedulerFor(rating).next(prev, now, rating);
+  card.due = dueForRating(card, rating, now);
   data.cards[key] = serialize(card, { first: prevStored?.first ?? dayKey(now) });
   data.logs.push({ k: key, r: rating, s: prev.state, t: now.toISOString() });
   if (data.logs.length > MAX_LOGS) data.logs.splice(0, data.logs.length - MAX_LOGS);
@@ -188,7 +206,7 @@ export function reviewWord(word, rating, now = new Date()) {
   };
 }
 
-/** Trạng thái Status (0/1) đã gửi gần nhất cho cột C của Sheet. */
+/** Trạng thái Status (0/1) đã gửi gần nhất lên Supabase. */
 export const lastSentStatus = (word) => data.sent[wordKey(word)] ?? word.Status;
 export function markStatusSent(word, status) {
   data.sent[wordKey(word)] = String(status);
@@ -199,8 +217,8 @@ export function markStatusSent(word, status) {
 export const statusForCard = (card) => (card && card.state === State.Review ? "1" : "0");
 
 /**
- * Hợp nhất với dữ liệu Sheet khi tải:
- * - Cột L có trạng thái FSRS mới hơn (đồng bộ từ thiết bị khác) → lấy bản Sheet.
+ * Hợp nhất với dữ liệu Supabase khi tải:
+ * - Cột srs có trạng thái FSRS mới hơn (ôn trên thiết bị khác) → lấy bản Supabase.
  * - Từ có Status = "1" nhưng chưa có thẻ → tạo thẻ "đã biết", rải lịch ôn trong 7 ngày
  *   để không dồn cả trăm từ vào cùng một ngày.
  */
@@ -223,7 +241,7 @@ export function mergeFromSheet(words, now = new Date()) {
           continue;
         }
       } catch {
-        /* JSON hỏng trong ô Sheet → bỏ qua */
+        /* JSON hỏng → bỏ qua */
       }
     }
 
@@ -238,6 +256,31 @@ export function mergeFromSheet(words, now = new Date()) {
     }
   }
   if (changed) commit();
+}
+
+/**
+ * Các từ mà tiến độ trên máy MỚI HƠN bản trên Supabase (hoặc Supabase chưa có),
+ * ví dụ tiến độ học từ thời còn dùng Google Sheet → cần đẩy lên.
+ * Trả về [{ word, status, srs }].
+ */
+export function localNewerThanRemote(words) {
+  const out = [];
+  for (const w of words) {
+    const local = data.cards[wordKey(w)];
+    if (!local || local.first === "seed" || !local.last_review) continue;
+    let remoteTime = -1;
+    if (w.Srs) {
+      try {
+        remoteTime = Date.parse(JSON.parse(w.Srs).last_review) || -1;
+      } catch {
+        /* bỏ qua */
+      }
+    }
+    if (Date.parse(local.last_review) > remoteTime) {
+      out.push({ word: w, status: Number(statusForCard(local)), srs: local });
+    }
+  }
+  return out;
 }
 
 /* ───────────────────────── Hàng đợi hôm nay ───────────────────────── */
@@ -260,7 +303,7 @@ const reviewsOn = (k) => data.logs.filter((l) => l.s !== State.New && dayKey(l.t
 /**
  * Tính việc cần làm hôm nay.
  * - due: từ đến hạn (đã sắp xếp: hạn sớm nhất trước), bị giới hạn bởi reviewLimit.
- * - newToday: từ mới còn được giới thiệu hôm nay (theo thứ tự trong Sheet).
+ * - newToday: từ mới còn được giới thiệu hôm nay (theo thứ tự position).
  * - learnWords: toàn bộ từ mới của hôm nay (đã bắt đầu + chưa bắt đầu) — ổn định suốt ngày.
  */
 export function buildToday(words, sheetPerDay, now = new Date()) {

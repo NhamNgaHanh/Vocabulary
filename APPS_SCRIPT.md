@@ -1,3 +1,5 @@
+> **Không còn dùng.** App đã chuyển sang Supabase (xem [SUPABASE.md](SUPABASE.md)). File này chỉ giữ lại để tham khảo; có thể xoá cùng Apps Script và Google Sheets API key.
+
 # Bảo vệ & nâng cấp Google Apps Script
 
 App giờ gửi kèm mỗi request các trường sau (vẫn tương thích script cũ):

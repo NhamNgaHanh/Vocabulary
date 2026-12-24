@@ -22,7 +22,7 @@ function writeCache(data) {
 
 /**
  * Tải bộ từ theo kiểu stale-while-revalidate:
- * hiển thị ngay bản cache (nếu có) rồi cập nhật ngầm từ Google Sheets.
+ * hiển thị ngay bản cache (nếu có) rồi cập nhật ngầm từ Supabase.
  * `version` chỉ tăng khi dữ liệu thực sự thay đổi.
  */
 export function useVocabData() {
@@ -33,7 +33,7 @@ export function useVocabData() {
       settings: cached?.settings ?? { startDate: "", wordsPerDay: 20 },
       loading: !cached && isConfigured,
       refreshing: false,
-      error: isConfigured ? null : "Chưa cấu hình VITE_SHEET_ID / VITE_SHEETS_API_KEY (xem .env.example)",
+      error: isConfigured ? null : "Chưa cấu hình VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY (xem .env.example)",
       fromCache: Boolean(cached),
       version: 0,
     };

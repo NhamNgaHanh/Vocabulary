@@ -13,11 +13,12 @@
     "deploy": "gh-pages -d dist"
   },
   "dependencies": {
-    "all": "^0.0.0",
     "framer-motion": "^12.40.0",
     "lucide-react": "^1.51.0",
+    "papaparse": "^5.7.2",
     "react": "^19.2.6",
     "react-dom": "^19.2.6",
+    "read-excel-file": "^9.3.32",
     "ts-fsrs": "^5.4.2"
   },
   "devDependencies": {

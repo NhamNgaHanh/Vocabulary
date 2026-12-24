@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { House, Layers, ChartColumn, Settings as SettingsIcon, RefreshCw, Flame, WifiOff, BookOpen, CloudOff, Sparkles, X } from "lucide-react";
+import { House, Layers, ChartColumn, Settings as SettingsIcon, RefreshCw, Flame, WifiOff, BookOpen, CloudOff, Sparkles, X, FileSpreadsheet } from "lucide-react";
 import Learn from "./Learn";
 import Review from "./Review";
 import Stats from "./Stats";
 import Settings from "./Settings";
+import ImportWords from "./ImportWords";
 import PetCat from "./PetCat";
 import { Button } from "./components/ui";
 import { cx } from "./lib/cx";
@@ -13,12 +14,13 @@ import { useNow, useSrsVersion } from "./hooks/useSrs";
 import { useOnline, useServiceWorker, useInstallPrompt } from "./hooks/usePwa";
 import { prefsStore, setPref } from "./lib/prefs";
 import { seededRandom, shuffle, newSeed } from "./lib/random";
-import { flushQueue, postToScript, clearQueue, subscribeQueue, pendingCount } from "./lib/syncQueue";
+import { flushQueue, resetRemoteProgress, clearQueue, subscribeQueue, pendingCount, enqueueProgress } from "./lib/syncQueue";
 import {
   buildToday,
   computeStats,
   getStreak,
   mergeFromSheet,
+  localNewerThanRemote,
   getSettings,
   updateSettings,
   addBonusNew,
@@ -72,6 +74,7 @@ export default function App() {
   const [seed, setSeed] = useState(newSeed);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState(null);
+  const [importOpen, setImportOpen] = useState(false);
   const toastTimer = useRef(null);
   const petRef = useRef(null);
 
@@ -86,9 +89,12 @@ export default function App() {
     return () => clearTimeout(toastTimer.current);
   }, []);
 
-  // Hợp nhất dữ liệu Sheet vào kho FSRS (ghi localStorage = hệ thống bên ngoài).
+  // Hợp nhất tiến độ lưu trên Supabase vào kho FSRS trên máy (ghi localStorage = hệ thống bên ngoài).
   useEffect(() => {
-    if (allWords.length) mergeFromSheet(allWords);
+    if (!allWords.length) return;
+    mergeFromSheet(allWords);
+    // Đẩy tiến độ trên máy mà Supabase chưa có (vd. học từ thời Google Sheet, hoặc lúc offline).
+    for (const { word, status, srs } of localNewerThanRemote(allWords)) enqueueProgress(word, { status, srs });
   }, [allWords]);
 
   // Có mạng trở lại → gửi nốt hàng đợi.
@@ -119,7 +125,7 @@ export default function App() {
     await flushQueue();
     const ok = await refresh();
     setBusy(false);
-    showToast(ok ? "success" : "error", ok ? "Đã đồng bộ với Google Sheets" : "Không tải được dữ liệu — đang dùng bản đã lưu");
+    showToast(ok ? "success" : "error", ok ? "Đã đồng bộ với Supabase" : "Không tải được dữ liệu — đang dùng bản đã lưu");
   };
 
   const handleAddNew = () => {
@@ -128,20 +134,35 @@ export default function App() {
   };
 
   const handleReset = async () => {
-    if (!window.confirm("Xoá toàn bộ tiến độ ôn tập (FSRS) và reset cột Status trên Google Sheet?")) return;
+    if (!window.confirm("Xoá toàn bộ tiến độ ôn tập trên máy này và trên Supabase?")) return;
     setBusy(true);
     try {
-      await postToScript({ action: "resetstatus" });
+      await resetRemoteProgress();
       showToast("success", "Đã reset tiến độ học tập");
     } catch (err) {
       console.error("Lỗi reset:", err);
-      showToast("error", "Đã reset trên máy, nhưng chưa reset được Google Sheet");
+      showToast("error", "Đã reset trên máy, nhưng chưa reset được Supabase");
     } finally {
       clearQueue();
       resetProgress();
       await refresh();
       setBusy(false);
     }
+  };
+
+  /** Sau khi nhập file thành công: dọn hàng đợi/kho FSRS rồi tải lại bộ từ. */
+  const handleImported = async (result, { mode, keepProgress }) => {
+    clearQueue(); // id các từ cũ không còn — tiến độ đã được gửi trước khi nhập
+    if (mode === "replace" && !keepProgress) resetProgress();
+    setImportOpen(false);
+    setBusy(true);
+    await refresh();
+    setBusy(false);
+    const parts = [`Đã nhập ${result.inserted.toLocaleString("vi")} từ`];
+    if (result.deleted) parts.push(`xoá ${result.deleted.toLocaleString("vi")} từ cũ`);
+    if (result.kept_progress) parts.push(`giữ tiến độ ${result.kept_progress.toLocaleString("vi")} từ`);
+    if (mode === "append" && result.skipped) parts.push(`bỏ ${result.skipped.toLocaleString("vi")} từ đã có`);
+    showToast("success", parts.join(" · "));
   };
 
   const handleExport = () => {
@@ -183,10 +204,22 @@ export default function App() {
         <div className="grid size-16 place-items-center rounded-3xl bg-warn-soft text-warn">
           <CloudOff size={30} />
         </div>
-        <p className="max-w-xs text-center text-sm font-medium text-ink-2">{data.error || "Bảng tính chưa có từ vựng nào"}</p>
-        <Button variant="primary" onClick={handleSync} disabled={busy}>
-          <RefreshCw size={16} className={busy ? "animate-spin" : ""} /> Thử lại
-        </Button>
+        <p className="max-w-xs text-center text-sm font-medium text-ink-2">{data.error || "Chưa có từ vựng nào trên Supabase"}</p>
+        <div className="flex flex-wrap justify-center gap-2">
+          <Button variant="primary" onClick={handleSync} disabled={busy}>
+            <RefreshCw size={16} className={busy ? "animate-spin" : ""} /> Thử lại
+          </Button>
+          {!data.error && (
+            <Button onClick={() => setImportOpen(true)}>
+              <FileSpreadsheet size={16} /> Nhập từ file
+            </Button>
+          )}
+        </div>
+        <AnimatePresence>
+        {importOpen && (
+          <ImportWords total={total} online={online} onClose={() => setImportOpen(false)} onBeforeImport={flushQueue} onDone={handleImported} />
+        )}
+      </AnimatePresence>
       </Splash>
     );
   }
@@ -239,6 +272,7 @@ export default function App() {
         onExport={handleExport}
         onImport={handleImport}
         onReset={handleReset}
+        onImportWords={() => setImportOpen(true)}
       />
     ),
   };
@@ -358,6 +392,12 @@ export default function App() {
       </nav>
 
       {prefs.showPet && <PetCat ref={petRef} />}
+
+      <AnimatePresence>
+        {importOpen && (
+          <ImportWords total={total} online={online} onClose={() => setImportOpen(false)} onBeforeImport={flushQueue} onDone={handleImported} />
+        )}
+      </AnimatePresence>
 
       {/* TOAST */}
       <div className="pointer-events-none fixed inset-x-0 top-[calc(env(safe-area-inset-top)+12px)] z-[60] flex justify-center px-4">
