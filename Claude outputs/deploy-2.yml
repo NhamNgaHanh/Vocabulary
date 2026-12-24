@@ -1,6 +1,11 @@
 # Build & deploy VocaLearn lên GitHub Pages mỗi khi push lên nhánh master.
-# Cần: Settings → Pages → Source = "GitHub Actions"
-#      Settings → Secrets and variables → Actions → thêm các secret VITE_* (xem README).
+# Dữ liệu: Supabase (không còn dùng Google Sheets / Apps Script).
+# Cần:
+#   Settings → Pages → Source = "GitHub Actions"
+#   Settings → Secrets and variables → Actions → Repository secrets:
+#     VITE_SUPABASE_URL       https://xxxx.supabase.co
+#     VITE_SUPABASE_ANON_KEY  publishable key (sb_publishable_…) hoặc anon key cũ (eyJ…)
+#   Có thể xoá các secret cũ: VITE_SHEET_ID, VITE_SHEETS_API_KEY, VITE_SHEET_NAME, VITE_SCRIPT_URL, VITE_SCRIPT_TOKEN.
 name: Deploy to GitHub Pages
 
 on:
@@ -39,16 +44,32 @@ jobs:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || vars.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY || vars.VITE_SUPABASE_ANON_KEY }}
         run: |
-          missing=0
+          bad=0
           for name in VITE_SUPABASE_URL VITE_SUPABASE_ANON_KEY; do
             if [ -z "${!name}" ]; then
               echo "::error::Thiếu $name — thêm ở Settings → Secrets and variables → Actions → Repository secrets"
-              missing=1
+              bad=1
             else
               echo "✓ $name đã có (giá trị được ẩn)"
             fi
           done
-          exit $missing
+          url="$(echo "$VITE_SUPABASE_URL" | tr -d '[:space:]\"')"
+          key="$(echo "$VITE_SUPABASE_ANON_KEY" | tr -d '[:space:]\"')"
+          if [ -n "$url" ] && ! [[ "$url" =~ ^https://[a-z0-9-]+\.supabase\.co/?$ ]]; then
+            echo "::warning::VITE_SUPABASE_URL không có dạng https://<project>.supabase.co — kiểm tra lại nếu app không tải được dữ liệu"
+          fi
+          # Chặn key bí mật: nó sẽ bị nhúng công khai vào file JS trên GitHub Pages.
+          if [[ "$key" == sb_secret_* ]]; then
+            echo "::error::VITE_SUPABASE_ANON_KEY đang là SECRET key (sb_secret_…). Hãy dùng publishable key (sb_publishable_…) và đổi (rotate) secret key này trên Supabase."
+            bad=1
+          elif [[ "$key" == eyJ* ]]; then
+            role="$(echo "$key" | cut -d. -f2 | tr '_-' '/+' | base64 -d 2>/dev/null | grep -o '"role" *: *"[a-z_]*"' || true)"
+            if [[ "$role" == *service_role* ]]; then
+              echo "::error::VITE_SUPABASE_ANON_KEY đang là service_role key. Hãy dùng anon/publishable key và đổi (rotate) service_role key trên Supabase."
+              bad=1
+            fi
+          fi
+          exit $bad
 
       - name: Build
         run: npm run build
